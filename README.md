@@ -83,8 +83,10 @@ only, and no checksum (CoAP has none of its own). Reproduce with `python3 docs/s
 | CoAP + SenML-JSON (RFC 8428) | 116.75 | 8.1× |
 | JSON first version of this protocol (from the report) | 161.25 | 11.1× |
 
-CoAP's framing alone (header, token, options) takes 13 B, about the size of a whole message here, so the saving does
-not come from the framing: it comes from the schema-based payload. Both sides know every field's range, so nothing
+CoAP has no checksum of its own (it relies on UDP's 16-bit checksum), while every size for this protocol includes a
+CRC-32; adding one to CoAP would cost another 4 B per message. CoAP's framing alone (header, token, options) takes
+13 B, about the size of a whole message here, so the saving does not come from the framing: it comes from the
+schema-based payload. Both sides know every field's range, so nothing
 self-describing is sent. On Ethernet every binary message already fits the 64 B minimum frame, so going smaller would
 not shrink the frame; the gain matters on links where bytes cost energy or airtime.
 
