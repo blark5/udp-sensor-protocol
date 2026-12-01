@@ -4,8 +4,8 @@ A bit-packed binary protocol over UDP for battery-powered weather sensors, with 
 a tester that emulates any number of sensors, and a Wireshark dissector.
 
 - **14.5 B average measurement message**, including a 31-bit session token and a CRC-32.
-  11× smaller than the JSON first version, and 4–8× smaller than CoAP or MQTT-SN carrying the same reading in the
-  payload formats they normally use ([comparison](#size-comparison)).
+  11× smaller than the JSON first version, and 5–8× smaller than CoAP carrying the same reading as JSON or
+  SenML-JSON ([comparison](#size-comparison)).
 - **Pipelined, concurrent server**: receiver → bounded handler pool → bounded sender queue, timers on a scheduler,
   sessions in a `ConcurrentHashMap`.
 - **Reliability without TCP**: sequence numbers, ACK/timeout/retry, CRC-checked retransmission, keepalive probes,
@@ -51,20 +51,13 @@ Example DATA (ThermoNode 1, token 12345, 21.3 °C, 55.4 %, 11.9 °C, 1013.25 hPa
 
 ## Server architecture
 
-```mermaid
-flowchart LR
-    S((UDP socket)) --> R[Receiver thread]
-    R -->|bounded queue, 256<br/>full = drop + warn| H[Handler pool<br/>2 threads]
-    H -->|decode · check CRC<br/>update session · encode| Q[Sender queue<br/>bounded, 256]
-    T[Scheduler thread<br/>idle + keepalive timers] --> Q
-    Q --> W[Sender thread] --> S
-    H <--> M[(SessionManager<br/>ConcurrentHashMap)]
-    T <--> M
-```
+![Server pipeline: receive, decode, update, encode, send](docs/server-pipeline.png)
 
-- The receiver only reads the socket, so reception never waits for processing.
-- Handlers decode, apply the protocol rules in `SessionManager`, encode the reply and enqueue it.
-- A single sender thread owns all writes to the socket; KEEPALIVE probes take the same path.
+- The receiver only reads the socket and hands each datagram to the handler pool through a bounded queue
+  (256 slots; when it is full the datagram is dropped with a warning), so reception never waits for processing.
+- Handlers decode, apply the protocol rules in `SessionManager`, encode the reply and put it on the sender's bounded
+  queue (256 slots).
+- A single sender thread owns all writes to the socket; KEEPALIVE probes from the timer thread take the same path.
 - Sessions are shared by the handler threads and the timer thread; each session is guarded by its own lock.
 - Shutdown is ordered: receiver, then handlers, then sender, then callbacks, so queued packets still go out.
 
@@ -77,24 +70,22 @@ flowchart LR
 
 ## Size comparison
 
-Average DATA message over the four sensor types, every field at the mean of its range (the same method as the
-report). Assumptions favour the standard protocols: a 1-character CoAP Uri-Path, a 4-byte token, no SenML units or
-base names, and no checksum or security layer for CoAP/MQTT-SN. Reproduce with `python3 docs/size_comparison.py`.
+CoAP is the standard lightweight protocol for IoT devices over UDP. The table compares one average DATA message
+(every field at the mean of its range, averaged over the four sensor types, the same method as the report) with CoAP
+carrying the same reading. The assumptions favour CoAP: a 4-byte token, a 1-character path, field names and values
+only, and no checksum (CoAP has none of its own). Reproduce with `python3 docs/size_comparison.py`.
 
-| Message | Bytes (L7) | vs this protocol |
+| Message | Bytes | vs this protocol |
 |---|---|---|
 | **This protocol** (31-bit token + CRC-32 included) | **14.5** | 1× |
-| JSON first version of this protocol | 161.25 | 11.1× |
 | CoAP + the same bit-packed payload | 17.75 | 1.2× |
-| CoAP + CBOR map | 62.25 | 4.3× |
-| CoAP + SenML-CBOR | 73.5 | 5.1× |
 | CoAP + compact JSON | 79.25 | 5.5× |
-| CoAP + SenML-JSON | 116.75 | 8.1× |
-| MQTT-SN + the same bit-packed payload (no token, no checksum) | 11.75 | 0.8× |
+| CoAP + SenML-JSON (RFC 8428) | 116.75 | 8.1× |
+| JSON first version of this protocol (from the report) | 161.25 | 11.1× |
 
-Most of the saving comes from the schema-based payload: both sides know every field's range, so nothing
-self-describing is sent. Framing alone is comparable to CoAP's (CoAP spends 13 B on header, token and options
-before the payload). On Ethernet every binary message already fits the 64 B minimum frame, so going smaller would
+CoAP's framing alone (header, token, options) takes 13 B, about the size of a whole message here, so the saving does
+not come from the framing: it comes from the schema-based payload. Both sides know every field's range, so nothing
+self-describing is sent. On Ethernet every binary message already fits the 64 B minimum frame, so going smaller would
 not shrink the frame; the gain matters on links where bytes cost energy or airtime.
 
 ## Wireshark dissector
